@@ -25,8 +25,12 @@ import org.springframework.beans.factory.annotation.Autowired
 
 class ProfileService {
 
+    static final String NEWSLETTER_OPT_IN = 'newsletterOptIn'
+    static final String NEWSLETTER_PREVIOUS_EMAIL = 'newsletterPreviousEmail'
+
     @Autowired
     IUserService userService
+    MailchimpNewsletterService mailchimpNewsletterService
     WebService webService
     GrailsApplication grailsApplication
     def emailService
@@ -41,6 +45,22 @@ class ProfileService {
 
     List<? extends IUserProperty> getAllAvailableProperties() {
         userService.searchProperty(null, null)
+    }
+
+    boolean updateNewsletterSubscription(IUser user, boolean subscribed) {
+        IUser updatedUser = userService.getUserById(user.userId) ?: user
+        subscribed ? mailchimpNewsletterService.subscribe(updatedUser) :
+                mailchimpNewsletterService.unsubscribe(updatedUser.email)
+    }
+
+    boolean migrateNewsletterSubscription(IUser user, boolean subscribed, String previousEmail) {
+        IUser updatedUser = userService.getUserById(user.userId) ?: user
+        boolean updated = subscribed ? mailchimpNewsletterService.subscribe(updatedUser) :
+                mailchimpNewsletterService.unsubscribe(updatedUser.email)
+        if (updated && previousEmail && !previousEmail.equalsIgnoreCase(updatedUser.email)) {
+            updated = mailchimpNewsletterService.unsubscribe(previousEmail)
+        }
+        updated
     }
 
     def createAlertForNewsBlogs(IUser user) {

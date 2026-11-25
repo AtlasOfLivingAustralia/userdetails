@@ -55,6 +55,7 @@ class RegistrationController {
     def emailService
     def passwordService
     def profileService
+    MailchimpNewsletterService mailchimpNewsletterService
 
     @Qualifier('userService')
     IUserService userService
@@ -81,7 +82,7 @@ class RegistrationController {
     def editAccount() {
         def user = userService.currentUser
         render(view: 'createAccount', model: [edit: true, user: user, props: user?.propsAsMap(), passwordPolicy: passwordService.buildPasswordPolicy(),
-                visibleMFA: isMFAVisible(user)])
+                visibleMFA: isMFAVisible(user), newsletter: mailchimpNewsletterService.getUserStatus(user)])
     }
 
     def passwordReset() {
@@ -223,6 +224,12 @@ class RegistrationController {
 
         def hasEmailChanged =  false
         def user = userService.currentUser
+        String previousEmail = user?.email
+        boolean newsletterSubmitted = params.containsKey('_newsletterSubscribed') ||
+                params.containsKey('newsletterSubscribed')
+        boolean newsletterSubscribed = params.containsKey('newsletterSubscribed') &&
+                params.newsletterSubscribed?.toString() == 'on'
+        Boolean pendingNewsletterSubscribed = newsletterSubmitted ? newsletterSubscribed : null
 
         log.debug("Updating account for " + user)
 
@@ -242,14 +249,39 @@ class RegistrationController {
                 if (!isCorrectPassword) {
                     flash.message = 'Incorrect password. Could not update account details. Please try again.'
                     render(view: 'createAccount', model: [edit: true, user: user, props: user?.propsAsMap(), passwordPolicy: passwordService.buildPasswordPolicy(),
-                                                          visibleMFA: isMFAVisible(user)])
+                                                          visibleMFA: isMFAVisible(user), newsletter: mailchimpNewsletterService.getUserStatus(user)])
                     return
+                }
+            }
+
+            if (hasEmailChanged && pendingNewsletterSubscribed == null) {
+                Map currentNewsletter = mailchimpNewsletterService.getUserStatus(user)
+                if (currentNewsletter.available) {
+                    pendingNewsletterSubscribed = currentNewsletter.subscribed as Boolean
                 }
             }
 
             def success = userService.updateUser(user.userId, params, request.locale)
 
             if (success) {
+                boolean newsletterUpdated = true
+                IUser updatedUser = userService.getUserById(user.userId) ?: user
+                if (hasEmailChanged) {
+                    if (pendingNewsletterSubscribed != null) {
+                        newsletterUpdated = userService.addOrUpdateProperty(updatedUser, ProfileService.NEWSLETTER_OPT_IN,
+                                pendingNewsletterSubscribed.toString()) != null
+                        newsletterUpdated = (userService.addOrUpdateProperty(updatedUser,
+                                ProfileService.NEWSLETTER_PREVIOUS_EMAIL, previousEmail) != null) && newsletterUpdated
+                    }
+                } else if (newsletterSubmitted) {
+                    Map currentNewsletter = mailchimpNewsletterService.getUserStatus(updatedUser)
+                    if (!currentNewsletter.available || currentNewsletter.subscribed != newsletterSubscribed) {
+                        newsletterUpdated = profileService.updateNewsletterSubscription(updatedUser, newsletterSubscribed)
+                    }
+                }
+                if (!newsletterUpdated) {
+                    flash.message = message(code: 'myprofile.newsletter.update.failed')
+                }
                 //when email is changed, cannot access my profile until user activate the account
                 if(hasEmailChanged) {
                     def isCodeRequiredForChange = params.getBoolean("isCodeRequiredForChange") ?: false
@@ -314,6 +346,9 @@ class RegistrationController {
                         try {
                             passwordService.resetPassword(user, params.password, true, null)
                             //store the password
+                            //Only update the db property. Mailchimp newsletter subscription will be added after the account activation.
+                            boolean newsletterOptIn = params.containsKey(ProfileService.NEWSLETTER_OPT_IN)
+                            userService.addOrUpdateProperty(user, ProfileService.NEWSLETTER_OPT_IN, newsletterOptIn.toString())
                             userService.sendAccountActivation(user)
                             redirect(action: 'accountCreated', id: user.id)
                         } catch (e) {
@@ -356,6 +391,9 @@ class RegistrationController {
 
         if (isSuccess) {
             profileService.createAlertForNewsBlogs(user)
+            if (!applyPendingNewsletterPreference(user)) {
+                log.warn('Could not update newsletter status for activated user {}', user.id)
+            }
             render(view: 'accountActivatedSuccessful', model: [user: user])
         } else {
             render(view: "accountError")
@@ -491,6 +529,12 @@ class RegistrationController {
         try  {
             def success = userService.verifyUserAttribute(attribute, code)
             if (success) {
+                if (attribute == 'email') {
+                    IUser user = userService.currentUser
+                    if (user && !applyPendingNewsletterPreference(user)) {
+                        log.warn('Could not update newsletter status after verifying email for user {}', user.id)
+                    }
+                }
                 render([success: true] as JSON)
             }
             else {
@@ -519,5 +563,23 @@ class RegistrationController {
         } else {
             render([success: false, error: "The current user details could not be found"] as JSON)
         }
+    }
+
+    private boolean applyPendingNewsletterPreference(IUser user) {
+        def newsletterPreference = userService.searchProperty(user, ProfileService.NEWSLETTER_OPT_IN)?.find()
+        if (!newsletterPreference) {
+            return true
+        }
+
+        boolean newsletterSubscribed = newsletterPreference.value == 'true'
+        String previousEmail = userService.searchProperty(user,
+                ProfileService.NEWSLETTER_PREVIOUS_EMAIL)?.find()?.value
+        if (!profileService.migrateNewsletterSubscription(user, newsletterSubscribed, previousEmail)) {
+            return false
+        }
+
+        userService.removeUserProperty(user, [ProfileService.NEWSLETTER_OPT_IN,
+                                              ProfileService.NEWSLETTER_PREVIOUS_EMAIL])
+        true
     }
 }
