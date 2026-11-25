@@ -283,7 +283,9 @@
                 </div>
                 <g:if test="${!edit}">
                     <div class="mb-3 form-check">
-                        <g:checkBox name="newsletterOptIn" id="newsletterOptIn" value="${true}" class="form-check-input" />
+                        <g:checkBox name="newsletterOptIn" id="newsletterOptIn"
+                                    value="${params.containsKey('_newsletterOptIn') ? params.containsKey('newsletterOptIn') : true}"
+                                    class="form-check-input" />
                         <label class="form-check-label" for="newsletterOptIn">
                             <g:message code="create.account.newsletter.opt.in" />
                         </label>

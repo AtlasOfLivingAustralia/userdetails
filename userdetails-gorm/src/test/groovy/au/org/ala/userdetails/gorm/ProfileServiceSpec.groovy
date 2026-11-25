@@ -60,4 +60,19 @@ class ProfileServiceSpec extends Specification {
         !updated
     }
 
+    void 'migrates a subscription and unsubscribes the previous email address'() {
+        given:
+        def user = new UserRecord(id: '123', email: 'old@example.org')
+        def updatedUser = new UserRecord(id: '123', email: 'new@example.org')
+
+        when:
+        boolean updated = service.migrateNewsletterSubscription(user, true, 'old@example.org')
+
+        then:
+        1 * userService.getUserById('123') >> updatedUser
+        1 * mailchimpNewsletterService.subscribe(updatedUser) >> true
+        1 * mailchimpNewsletterService.unsubscribe('old@example.org') >> true
+        updated
+    }
+
 }

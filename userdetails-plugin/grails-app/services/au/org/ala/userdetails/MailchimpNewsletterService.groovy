@@ -31,11 +31,11 @@ class MailchimpNewsletterService {
     String newsletterTag
 
     Map getNewsletterStatus(def params) {
-        if (params) {
-            boolean subscribed = params.containsKey('newsletterSubscribed')
-            return [available: isConfigured(), subscribed: subscribed, status: subscribed ? 'subscribed' : 'unsubscribed']
-        }
-        return [available: isConfigured(), subscribed: false, status: 'unavailable']
+        boolean submitted = params?.containsKey('_newsletterSubscribed') ||
+                params?.containsKey('newsletterSubscribed')
+        boolean subscribed = submitted ? params.containsKey('newsletterSubscribed') : true
+        return [available: isConfigured(), subscribed: subscribed,
+                status: subscribed ? 'subscribed' : 'unsubscribed']
     }
 
     Map getUserStatus(IUser user) {
@@ -121,6 +121,24 @@ class MailchimpNewsletterService {
         false
     }
 
+    boolean removeMember(String email) {
+        if (!isConfigured() || !email?.trim()) {
+            return true
+        }
+
+        try {
+            Map response = deleteMember(memberUrl(email), headers)
+            if (response.statusCode in [HttpStatus.SC_OK, HttpStatus.SC_NO_CONTENT,
+                                        HttpStatus.SC_NOT_FOUND]) {
+                return true
+            }
+            log.warn('Mailchimp returned status {} while removing a user', response.statusCode)
+        } catch (Exception e) {
+            log.warn('Could not remove user from Mailchimp', e)
+        }
+        false
+    }
+
     static String subscriberHash(String email) {
         MessageDigest.getInstance('MD5')
                 .digest(email.trim().toLowerCase(Locale.ROOT).getBytes('UTF-8'))
@@ -146,6 +164,10 @@ class MailchimpNewsletterService {
 
     protected Map putMember(String url, Map body, Map requestHeaders) {
         webService.put(url, body, [:], ContentType.APPLICATION_JSON, false, false, requestHeaders)
+    }
+
+    protected Map deleteMember(String url, Map requestHeaders) {
+        webService.delete(url, [:], ContentType.APPLICATION_JSON, false, false, requestHeaders)
     }
 
     protected Map postTags(String url, Map body, Map requestHeaders) {

@@ -44,6 +44,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
     }
     def profileService = Stub(ProfileService) {
         updateNewsletterSubscription(_, _ as Boolean) >> true
+        migrateNewsletterSubscription(_, _ as Boolean, _) >> true
     }
 
     void setup() {
@@ -413,6 +414,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         1 * userService.currentUser >> user
         1 * passwordService.checkUserPassword(user, password) >> true
         1 * userService.updateUser(user.userId, params, _) >> true
+        1 * userService.getUserById(user.userId) >> user
         0 * _ // no other interactions
         response.redirectedUrl == '/profile'
     }
@@ -540,6 +542,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         then:
         1 * passwordService.checkUserPassword(currentUser, 'password') >> true
         1 * userService.updateUser(_, _, _) >> true
+        1 * userService.getUserById(_) >> currentUser
         1 * userService.isEmailInUse(params.email) >> false
         //when email is changed, cannot access my profile until user activate the account
         def jsonMap = JSON.parse(response.getContentAsString())
@@ -564,8 +567,30 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         1 * userService.activateAccount(user, _) >> true
         1 * activationProfileService.createAlertForNewsBlogs(user)
         1 * userService.searchProperty(user, ProfileService.NEWSLETTER_OPT_IN) >> [newsletterPreference]
-        1 * activationProfileService.updateNewsletterSubscription(user, true) >> true
-        1 * userService.removeUserProperty(user, [ProfileService.NEWSLETTER_OPT_IN])
+        1 * userService.searchProperty(user, ProfileService.NEWSLETTER_PREVIOUS_EMAIL) >> []
+        1 * activationProfileService.migrateNewsletterSubscription(user, true, null) >> true
+        1 * userService.removeUserProperty(user, [ProfileService.NEWSLETTER_OPT_IN,
+                                                   ProfileService.NEWSLETTER_PREVIOUS_EMAIL])
+        view == '/registration/accountActivatedSuccessful'
+    }
+
+    void "Repeated activation does not change Mailchimp without a pending preference"() {
+        given:
+        IUser<Long> user = createUser(1)
+        ProfileService activationProfileService = Mock()
+        controller.profileService = activationProfileService
+        params.userId = '1'
+
+        when:
+        controller.activateAccount()
+
+        then:
+        1 * userService.getUserById('1') >> user
+        1 * userService.activateAccount(user, _) >> true
+        1 * activationProfileService.createAlertForNewsBlogs(user)
+        1 * userService.searchProperty(user, ProfileService.NEWSLETTER_OPT_IN) >> []
+        0 * activationProfileService.migrateNewsletterSubscription(_, _, _)
+        0 * userService.removeUserProperty(_, _)
         view == '/registration/accountActivatedSuccessful'
     }
 

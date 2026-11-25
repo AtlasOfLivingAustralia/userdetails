@@ -51,7 +51,8 @@ class UserController {
     def create() {
         def isBiosecurityAdmin = request.isUserInRole("ROLE_USER_CREATOR")
         [userInstance: userService.newUser(params), isBiosecurityAdmin: isBiosecurityAdmin, visibleMFA: false,
-         newsletter: mailchimpNewsletterService.getNewsletterStatus(params)]
+         newsletter: mailchimpNewsletterService.getNewsletterStatus(
+                 params.containsKey('_newsletterSubscribed') ? params : [newsletterSubscribed: 'on'])]
     }
 
     @PreAuthorise(allowedRoles = ["ROLE_ADMIN", "ROLE_USER_CREATOR"])
@@ -124,11 +125,25 @@ class UserController {
     def update(String id, Long version) {
 
         def userInstance= userService.getUserById(id)
+        String previousEmail = userInstance?.email
 
         if (!userInstance) {
             flash.message = message(code: 'default.not.found.message', args: [message(code: 'user.label', default: 'User'), id])
             redirect(action: "list")
             return
+        }
+
+        boolean newsletterSubmitted = params.containsKey('_newsletterSubscribed') ||
+                params.containsKey('newsletterSubscribed')
+        boolean newsletterSubscribed = params.containsKey('newsletterSubscribed') &&
+                params.newsletterSubscribed?.toString() == 'on'
+        Boolean requestedNewsletterSubscription = newsletterSubmitted ? newsletterSubscribed : null
+        boolean requestedEmailChange = params.email && previousEmail != params.email
+        if (requestedEmailChange && requestedNewsletterSubscription == null && userInstance.activated) {
+            Map currentNewsletter = mailchimpNewsletterService.getUserStatus(userInstance)
+            if (currentNewsletter.available) {
+                requestedNewsletterSubscription = currentNewsletter.subscribed as Boolean
+            }
         }
 
         def success = userService.adminUpdateUser(id, params, request.locale)
@@ -139,20 +154,32 @@ class UserController {
             return
         }
 
+        userInstance = userService.getUserById(id) ?: userInstance
         boolean newsletterUpdated = true
-        boolean newsletterSubscribed = params.containsKey('newsletterSubscribed') && params.newsletterSubscribed?.toString() == 'on'
-        if (!userInstance.activated) { // TODO issue in cognito user record.
-            def pendingNewsletterPreference = getPendingNewsletterPreference(userInstance)
-            boolean currentNewsletterSubscribed = pendingNewsletterPreference ?
-                    pendingNewsletterPreference.value == 'true' : true
-            if (currentNewsletterSubscribed != newsletterSubscribed) {
-                newsletterUpdated = userService.addOrUpdateProperty(userInstance, ProfileService.NEWSLETTER_OPT_IN,
-                        newsletterSubscribed.toString())
-            }
-        } else {
-            Map currentNewsletter = mailchimpNewsletterService.getUserStatus(userInstance)
-            if (currentNewsletter.subscribed != newsletterSubscribed) {
-                newsletterUpdated = profileService.updateNewsletterSubscription(userInstance, newsletterSubscribed)
+        boolean emailChanged = previousEmail != userInstance.email
+        if (requestedNewsletterSubscription != null) {
+            if (!userInstance.activated) { // TODO issue in cognito user record.
+                def pendingNewsletterPreference = getPendingNewsletterPreference(userInstance)
+                boolean currentNewsletterSubscribed = pendingNewsletterPreference ?
+                        pendingNewsletterPreference.value == 'true' : true
+                if (currentNewsletterSubscribed != requestedNewsletterSubscription) {
+                    newsletterUpdated = userService.addOrUpdateProperty(userInstance, ProfileService.NEWSLETTER_OPT_IN,
+                            requestedNewsletterSubscription.toString()) != null
+                }
+                if (emailChanged) {
+                    newsletterUpdated = (userService.addOrUpdateProperty(userInstance,
+                            ProfileService.NEWSLETTER_PREVIOUS_EMAIL, previousEmail) != null) && newsletterUpdated
+                }
+            } else if (emailChanged) {
+                newsletterUpdated = profileService.migrateNewsletterSubscription(userInstance,
+                        requestedNewsletterSubscription,
+                        previousEmail)
+            } else {
+                Map currentNewsletter = mailchimpNewsletterService.getUserStatus(userInstance)
+                if (!currentNewsletter.available || currentNewsletter.subscribed != requestedNewsletterSubscription) {
+                    newsletterUpdated = profileService.updateNewsletterSubscription(userInstance,
+                            requestedNewsletterSubscription)
+                }
             }
         }
 
@@ -175,6 +202,9 @@ class UserController {
         try {
             log.info("${request.userPrincipal?.name} is attempting to delete user ${userInstance.userName}")
             userService.deleteUser(userInstance)
+            if (!mailchimpNewsletterService.removeMember(userInstance.email)) {
+                log.warn('User {} was deleted, but their Mailchimp member could not be removed', id)
+            }
             flash.message = message(code: 'default.deleted.message', args: [message(code: 'user.label', default: 'User'), id])
             redirect(action: "list")
         } catch (DataIntegrityViolationException e) {

@@ -31,7 +31,7 @@ class MailchimpNewsletterServiceSpec extends Specification {
         service.getNewsletterStatus([_newsletterSubscribed: '']) ==
                 [available: true, subscribed: false, status: 'unsubscribed']
         service.getNewsletterStatus(null) ==
-                [available: true, subscribed: false, status: 'unavailable']
+                [available: true, subscribed: true, status: 'subscribed']
     }
 
     void 'subscribe upserts the member and newsletter tag'() {
@@ -60,6 +60,24 @@ class MailchimpNewsletterServiceSpec extends Specification {
                 status       : 'unsubscribed',
                 status_if_new: 'unsubscribed'
         ]
+    }
+
+    void 'remove member archives the Mailchimp record'() {
+        given:
+        service.deleteResponse = [statusCode: 204]
+
+        expect:
+        service.removeMember('test@example.org')
+        service.lastUrl.contains('/lists/audience-1/members/')
+        service.lastHeaders.Authorization == 'Bearer test-key'
+    }
+
+    void 'remove member succeeds when the Mailchimp record is already missing'() {
+        given:
+        service.deleteResponse = [statusCode: 404]
+
+        expect:
+        service.removeMember('missing@example.org')
     }
 
     void 'status requires both a subscribed member and newsletter tag'() {
@@ -103,6 +121,7 @@ class MailchimpNewsletterServiceSpec extends Specification {
         Map response
         Map getResponse
         Map putResponse
+        Map deleteResponse
         String lastUrl
         Map lastBody
         Map lastHeaders
@@ -120,6 +139,13 @@ class MailchimpNewsletterServiceSpec extends Specification {
             lastBody = body
             lastHeaders = requestHeaders
             putResponse ?: response
+        }
+
+        @Override
+        protected Map deleteMember(String url, Map requestHeaders) {
+            lastUrl = url
+            lastHeaders = requestHeaders
+            deleteResponse ?: response
         }
 
         @Override
