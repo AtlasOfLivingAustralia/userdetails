@@ -54,4 +54,12 @@ class ProfileService {
         }
     }
 
+    def unsubscribeAlertNewsBlogs(IUser user) {
+        Map resp = webService.post("${grailsApplication.config.getProperty('alerts.url')}/api/alerts/user/${user.id}/unsubscribe", [:])
+        if (resp.statusCode != HttpStatus.SC_OK) {
+            log.error("Alerts returned ${resp} when trying to disable the user's alerts. " +
+                    "The user has been disabled, but their alerts are still active.")
+        }
+    }
+
 }

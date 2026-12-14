@@ -46,6 +46,9 @@ interface IUserService<U extends IUser<? extends Serializable>, P extends IUserP
      */
     boolean updateUser(String userId, GrailsParameterMap params, Locale locale)
 
+    /** Update only the user's email address. */
+    boolean updateEmail(String userId, String email)
+
     /**
      * Admin user update, allows additional settings such as locked, activated, etc
      * to be set.
@@ -63,13 +66,11 @@ interface IUserService<U extends IUser<? extends Serializable>, P extends IUserP
 
     boolean enableUser(U user)
 
-    boolean isActive(String email)
-
-    boolean isLocked(String email)
-
     boolean isEmailInUse(String newEmail)
 
     boolean activateAccount(U user, GrailsParameterMap params)
+
+    boolean deactivateAccount(U user, GrailsParameterMap params)
 
     /***
      * This method can be used to search users
@@ -98,7 +99,7 @@ interface IUserService<U extends IUser<? extends Serializable>, P extends IUserP
 
     U getUserById(String userId)
 
-    U getUserByEmail(String email)
+    U getUserByEmail(String email, GrailsParameterMap params)
 
     /**
      * This service method returns the UserRecord object for the current user.

@@ -78,22 +78,20 @@
                     <g:checkBox name="enableMFA" value="${props?.enableMFA == 'true'}" id="enableMFA" disabled="disabled"/> <g:message code="user.enabledMFA" />
                 </label>
                 <g:if test="${props?.enableMFA == 'true'}">
-                    <g:link controller="user" action="disableMfa" params="[userId:userInstance?.email]">Disable MFA</g:link>
+                    <g:link controller="user" action="disableMfa" params="[userId:userInstance?.id]">Disable MFA</g:link>
                 </g:if>
             </div>
         </g:if>
 
 </div>
 <div class="col-md-6 well well-lg">
-    <g:if test="${grailsApplication.config.getProperty('userdetails.users.reactivation-allowed', boolean, true)}">
-        <div class="fieldcontain ${hasErrors(bean: userInstance, field: 'activated', 'error')} ">
-            <div class="checkbox">
-                <label>
-                    <g:checkBox name="activated" value="${userInstance?.activated}"/> <g:message code="user.form.activated" />
-                </label>
-            </div>
+    <div class="fieldcontain ${hasErrors(bean: userInstance, field: 'activated', 'error')} ">
+        <div class="checkbox">
+            <label>
+                <g:checkBox name="activated" value="${userInstance?.activated}"/> <g:message code="user.form.activated" />
+            </label>
         </div>
-    </g:if>
+    </div>
 
 <div class="fieldcontain ${hasErrors(bean: userInstance, field: 'locked', 'error')} ">
     <div class="checkbox">

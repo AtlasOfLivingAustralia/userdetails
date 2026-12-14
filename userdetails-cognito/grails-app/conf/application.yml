@@ -218,7 +218,7 @@ userdetails:
   applications:
     insecure-urls-allowed: false
   users:
-    reactivation-allowed: false
+    isCodeRequiredForNewEmail: true
 
 mail:
   enabled: true

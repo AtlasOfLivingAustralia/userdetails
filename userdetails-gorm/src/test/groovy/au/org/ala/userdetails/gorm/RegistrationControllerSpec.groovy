@@ -19,6 +19,7 @@ import au.org.ala.recaptcha.RecaptchaService
 import au.org.ala.userdetails.EmailService
 import au.org.ala.userdetails.IUserService
 import au.org.ala.userdetails.PasswordService
+import au.org.ala.userdetails.ProfileService
 import au.org.ala.userdetails.RegistrationController
 import au.org.ala.users.IUser
 import au.org.ala.ws.security.JwtProperties
@@ -36,6 +37,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
     def userService = Mock(IUserService)
     def emailService = Mock(EmailService)
     def recaptchaService = Mock(RecaptchaService)
+    def profileService = Mock(ProfileService)
 
     void setup() {
         defineBeans {
@@ -48,6 +50,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         controller.userService = userService
         controller.emailService = emailService
         controller.recaptchaService = recaptchaService
+        controller.profileService = profileService
     }
 
     void setupSpec() {
@@ -254,6 +257,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         1 * passwordService.validatePassword(email, password) >> new RuleResult(true)
         1 * userService.registerUser(_) >> { def user = new User(); user.tempAuthKey = authKey; user }
         1 * passwordService.resetPassword(_, password, _, _)
+        1 * userService.deactivateAccount(_, _)
         1 * userService.sendAccountActivation(_)
         0 * _ // no other interactions
         response.redirectedUrl == '/registration/accountCreated'
@@ -292,6 +296,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         1 * passwordService.validatePassword(email, password) >> new RuleResult(true)
         1 * userService.registerUser(_) >> { def user = new User(); user.tempAuthKey = authKey; user }
         1 * passwordService.resetPassword(_, password, _, _)
+        1 * userService.deactivateAccount(_, _)
         1 * userService.sendAccountActivation(_)
         0 * _ // no other interactions
         response.redirectedUrl == '/registration/accountCreated'
@@ -424,7 +429,6 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
 
         then:
         1 * userService.currentUser >> user
-        1 * userService.isEmailInUse('test@example.org')
         1 * passwordService.checkUserPassword(user, wrongPassword) >> false
         1 * passwordService.buildPasswordPolicy()
         0 * _ // no other interactions
@@ -479,7 +483,6 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
 
         then:
         1 * userService.currentUser >> user
-        1 * userService.isEmailInUse('test@example.org')
         1 * passwordService.checkUserPassword(user, password) >> true
         1 * userService.updateUser(user.userId, params, _) >> false
         0 * _ // no other interactions
@@ -495,7 +498,7 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         params.email = 'in.use@example.org'
 
         when:
-        controller.update()
+        controller.updateEmail()
 
         then:
         1 * userService.isEmailInUse(params.email) >> true
@@ -521,15 +524,33 @@ class RegistrationControllerSpec extends UserDetailsSpec implements ControllerUn
         params.confirmUserPassword = 'password'
 
         when:
-        controller.update()
+        controller.updateEmail()
 
         then:
         1 * passwordService.checkUserPassword(currentUser, 'password') >> true
-        1 * userService.updateUser(_, _, _) >> true
+        1 * userService.updateEmail(_, params.email) >> true
         1 * userService.isEmailInUse(params.email) >> false
+        1 * userService.disableUser(currentUser) >> true
+        1 * profileService.unsubscribeAlertNewsBlogs(currentUser)
+        1 * userService.sendAccountActivation(currentUser)
         //when email is changed, cannot access my profile until user activate the account
         def jsonMap = JSON.parse(response.getContentAsString())
         jsonMap.success == true
+    }
+
+    void "Alerts are recreated after an email change is verified"() {
+        given:
+        User currentUser = new User(email: 'updated@example.org')
+
+        when:
+        controller.verifyAttributeChangeWithCode('email', '123456')
+
+        then:
+        1 * userService.verifyUserAttribute('email', '123456') >> true
+        1 * userService.getCurrentUser() >> currentUser
+        1 * profileService.unsubscribeAlertNewsBlogs(currentUser)
+        1 * profileService.createAlertForNewsBlogs(currentUser)
+        JSON.parse(response.contentAsString).success == true
     }
 
 }

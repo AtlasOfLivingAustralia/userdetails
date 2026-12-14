@@ -78,11 +78,6 @@ class GormUserService implements IUserService<User, UserProperty, Role, UserRole
             }
         }
 
-        def emailRecipients = [user.email]
-        if (params.email != user.email) {
-            emailRecipients << params.email
-        }
-
         try {
             // and username and email address must be kept in sync
             params.userName = params.email
@@ -92,6 +87,23 @@ class GormUserService implements IUserService<User, UserProperty, Role, UserRole
             user.locked = false
             user.save(failOnError: true, flush:true)
             updateProperties(user, params)
+            emailService.sendUpdateProfileSuccess(user, [user.email])
+            true
+        } catch (Exception e){
+            log.error(e.getMessage(), e)
+            false
+        }
+    }
+
+    @Override
+    boolean updateEmail(String userId, String email) {
+        User user = getUserById(userId)
+        def emailRecipients = [user.email, email]
+
+        try {
+            user.email = email
+            user.userName = email
+            user.save(failOnError: true, flush: true)
             emailService.sendUpdateProfileSuccess(user, emailRecipients)
             true
         } catch (Exception e){
@@ -135,13 +147,8 @@ class GormUserService implements IUserService<User, UserProperty, Role, UserRole
     boolean disableUser(User user) {
         assert user instanceof User
         try {
-            user.activated = false
+            user.locked = true
             user.save(failOnError: true, flush: true)
-            Map resp = webService.post("${grailsApplication.config.getProperty('alerts.url')}/api/alerts/user/${user.id}/unsubscribe", [:])
-            if (resp.statusCode != HttpStatus.SC_OK) {
-                log.error("Alerts returned ${resp} when trying to disable the user's alerts. " +
-                        "The user has been disabled, but their alerts are still active.")
-            }
             true
         } catch (Exception e){
             log.error(e.getMessage(), e)
@@ -152,25 +159,13 @@ class GormUserService implements IUserService<User, UserProperty, Role, UserRole
     boolean enableUser(User user) {
         assert user instanceof User
         try {
-            user.activated = true
+            user.locked = false
             user.save(failOnError: true, flush: true)
             true
         } catch (Exception e){
             log.error(e.getMessage(), e)
             false
         }
-    }
-
-    @Transactional(readOnly = true)
-    boolean isActive(String email) {
-        def user = User.findByEmailOrUserName(email?.toLowerCase(), email?.toLowerCase())
-        return user?.activated ?: false
-    }
-
-    @Transactional(readOnly = true)
-    boolean isLocked(String email) {
-        def user = User.findByEmailOrUserName(email?.toLowerCase(), email?.toLowerCase())
-        return user?.locked ?: false
     }
 
     @Transactional(readOnly = true)
@@ -190,6 +185,14 @@ class GormUserService implements IUserService<User, UserProperty, Role, UserRole
             log.error('Auth keys did not match for user : ' + params.userId + ", supplied: " + params.authKey + ", stored: " + user.tempAuthKey)
             return false
         }
+    }
+
+    @Transactional
+    boolean deactivateAccount(User user, GrailsParameterMap params) {
+        assert user instanceof User
+        user.activated = false
+        user.save(flush:true)
+        return true
     }
 
     @Override
@@ -420,7 +423,7 @@ class GormUserService implements IUserService<User, UserProperty, Role, UserRole
     }
 
     @Override
-    User getUserByEmail(String email) {
+    User getUserByEmail(String email, GrailsParameterMap params) {
         return User.findByEmail(email)
     }
 /**

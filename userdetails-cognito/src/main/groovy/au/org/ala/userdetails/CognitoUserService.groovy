@@ -11,7 +11,6 @@ import au.org.ala.ws.tokens.TokenService
 import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AddCustomAttributesRequest
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupRequest
-import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminConfirmSignUpRequest
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminDeleteUserRequest
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminDisableUserRequest
@@ -40,7 +39,6 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.ResourceNot
 import software.amazon.awssdk.services.cognitoidentityprovider.model.SchemaAttributeType
 import software.amazon.awssdk.services.cognitoidentityprovider.model.SoftwareTokenMfaSettingsType
 import software.amazon.awssdk.services.cognitoidentityprovider.model.UserNotFoundException
-import software.amazon.awssdk.services.cognitoidentityprovider.model.UserStatusType
 import software.amazon.awssdk.services.cognitoidentityprovider.model.UserType
 import software.amazon.awssdk.services.cognitoidentityprovider.model.VerifySoftwareTokenResponseType
 import software.amazon.awssdk.services.cognitoidentityprovider.model.VerifyUserAttributeRequest
@@ -92,18 +90,10 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     boolean updateUser(String userId, GrailsParameterMap params, Locale locale) {
 
         UserRecord user = getUserById(userId)
-        def isUserLocked = user.locked
-        def isUserActivated = user.activated
-
-        def emailRecipients = [ user.email ]
-        if (params.email != user.email) {
-            emailRecipients << params.email
-        }
 
         try {
-            baseUpdateUser(user, params, userId, false)
-
-            emailService.sendUpdateProfileSuccess(user, emailRecipients)
+            baseUpdateUser(user, params)
+            emailService.sendUpdateProfileSuccess(user, [user.email])
             return true
 
         } catch (Exception e) {
@@ -113,18 +103,29 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
         return false
     }
 
-    private void baseUpdateUser(UserRecord user, GrailsParameterMap params, String userId, boolean verifyUpdatedEmail) {
-        boolean emailChanged = params.email && params.email != user.email
-        user.setProperties(params)
+    @Override
+    boolean updateEmail(String userId, String email) {
+        UserRecord user = getUserById(userId)
+
+        try {
+            def request = AdminUpdateUserAttributesRequest.builder()
+                    .userPoolId(poolId)
+                    .username(user.id)
+                    .userAttributes(AttributeType.builder().name('email').value(email).build())
+                    .build() as AdminUpdateUserAttributesRequest
+            cognitoIdp.adminUpdateUserAttributes(request)
+            user.email = email
+            true
+        } catch (Exception e) {
+            log.error(e.getMessage(), e)
+            false
+        }
+    }
+
+    private void baseUpdateUser(UserRecord user, GrailsParameterMap params) {
+        user.setProperties(params.findAll { it.key != 'email' && it.key != 'userName' })
 
         Collection<AttributeType> userAttributes = new ArrayList<>()
-
-        userAttributes.add(AttributeType.builder().name('email').value(user.email).build())
-        if (verifyUpdatedEmail && emailChanged) {
-            userAttributes.add(AttributeType.builder().name('email_verified').value('true').build())
-        }
-//            userAttributes.add(AttributeType.builder().name('userName').value(user.userName).build())
-//        userAttributes.add(AttributeType.builder().name('userid').value(record.id).build())
         userAttributes.add(AttributeType.builder().name('given_name').value(user.firstName).build())
         userAttributes.add(AttributeType.builder().name('family_name').value(user.lastName).build())
 
@@ -138,7 +139,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
         AdminUpdateUserAttributesRequest request =
                 AdminUpdateUserAttributesRequest.builder()
                         .userPoolId(poolId)
-                        .username(userId)
+                        .username(user.id)
                         .userAttributes(userAttributes)
                         .build() as AdminUpdateUserAttributesRequest
 
@@ -151,9 +152,27 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
         UserRecord user = getUserById(userId)
         def isUserLocked = user.locked
         def isUserActivated = user.activated
+        boolean emailChanged = params.email && params.email != user.email
 
         try {
-            baseUpdateUser(user, params, userId, true)
+            if (emailChanged) {
+                def request = AdminUpdateUserAttributesRequest.builder()
+                        .userPoolId(poolId)
+                        .username(user.id)
+                        .userAttributes(
+                                AttributeType.builder().name('email').value(params.email).build(),
+                                AttributeType.builder().name('email_verified').value('true').build()
+                        )
+                        .build() as AdminUpdateUserAttributesRequest
+                cognitoIdp.adminUpdateUserAttributes(request)
+                user = getUserById(userId)
+                isUserActivated = user.activated
+            }
+            //activate the account first
+            if(params.activated && !isUserActivated){
+                activateAccount(user, params)
+            }
+            baseUpdateUser(user, params)
             //enable or disable user
             if(params.locked && !isUserLocked){
                 disableUser(user)
@@ -161,10 +180,8 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
             else if(!params.locked && isUserLocked) {
                 enableUser(user)
             }
-
-            //activate account if not
-            if(params.activated && !isUserActivated){
-                activateAccount(user, params)
+            if(!params.activated && isUserActivated){
+                deactivateAccount(user, params)
             }
 
             return true
@@ -179,7 +196,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     @Override
     boolean disableUser(UserRecord user) {
         def response = cognitoIdp.adminDisableUser(AdminDisableUserRequest.builder()
-                .username(user.email)
+                .username(user.id)
                 .userPoolId(poolId)
                 .build() as AdminDisableUserRequest)
         return isSuccessful(response)
@@ -188,22 +205,10 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     @Override
     boolean enableUser(UserRecord user) {
         def response = cognitoIdp.adminEnableUser(AdminEnableUserRequest.builder()
-                .username(user.email)
+                .username(user.id)
                 .userPoolId(poolId)
                 .build() as AdminEnableUserRequest)
         return isSuccessful(response)
-    }
-
-    @Override
-    boolean isActive(String email) {
-        def user = getUserByEmail(email)
-        return user?.getActivated()
-    }
-
-    @Override
-    boolean isLocked(String email) {
-        def user = getUserByEmail(email)
-        return user?.getLocked()
     }
 
     @Override
@@ -228,17 +233,15 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     @Override
     boolean activateAccount(UserRecord user, GrailsParameterMap params) {
         def result = false
-        if(user.locked) {
-            result = enableUser(user)
-        }
         if(!user.activated) {
-            def request = AdminConfirmSignUpRequest.builder()
-                    .username(user.userName)
-                    .userPoolId(poolId)
-                    .build()
-            def response = cognitoIdp.adminConfirmSignUp(request as AdminConfirmSignUpRequest)
-            result = isSuccessful(response)
+            result = setEmailVerified(user.id, true)
         }
+        return result
+    }
+
+    @Override
+    boolean deactivateAccount(UserRecord user, GrailsParameterMap params) {
+        def result = setEmailVerified(user.id, false)
         return result
     }
 
@@ -307,7 +310,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
         def user = new UserRecord(
                 id: userType.username(),
                 dateCreated: Date.from(userType.userCreateDate()), lastUpdated: Date.from(userType.userLastModifiedDate()),
-                activated: userType.userStatus() != UserStatusType.UNCONFIRMED, locked: !userType.enabled(),
+                activated: isEmailVerified(attributes), locked: !userType.enabled(),
                 firstName: attributes['given_name'], lastName: attributes['family_name'],
                 email: attributes['email'], userName: attributes['email'],
                 userRoles: [],
@@ -362,12 +365,6 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
                 .name('family_name')
                 .value(params.lastName)
                 .build())
-        userAttributes.add(
-                AttributeType.builder()
-                        .name('email_verified')
-                        .value('true')
-                        .build()
-        )
 
         params.findAll {customAttrs.contains(it.key) }
                 .each {userAttributes.add(AttributeType.builder().name("custom:${it.key}").value(it.value as String).build()) }
@@ -384,10 +381,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
             UserRecord user = cognitoUserTypeToUserRecord(userResponse.user(), true)
 
             //add ROLE_USER role
-            addUserRole(user.userName, "ROLE_USER")
-
-            //disable user
-            disableUser(user)
+            addUserRole(user.id, "ROLE_USER")
 
             return user
         }
@@ -397,7 +391,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     @Override
     void clearTempAuthKey(UserRecord user) {
         def request = AdminUpdateUserAttributesRequest.builder()
-                .username(user.userName)
+                .username(user.id)
                 .userPoolId(poolId)
                 .userAttributes(AttributeType.builder().name(TEMP_AUTH_KEY).value(null).build()).build()
         cognitoIdp.adminUpdateUserAttributes(request as AdminUpdateUserAttributesRequest)
@@ -412,7 +406,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     void deleteUser(UserRecord user) {
         def request = AdminDeleteUserRequest.builder()
                 .userPoolId(poolId)
-                .username(user.userName)
+                .username(user.id)
                 .build()
         cognitoIdp.adminDeleteUser(request as AdminDeleteUserRequest)
     }
@@ -440,7 +434,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
             UserRecord user = new UserRecord(
                     id: userResponse.username(),
                     dateCreated: Date.from(userResponse.userCreateDate()), lastUpdated: Date.from(userResponse.userLastModifiedDate()),
-                    activated: userResponse.userStatus() != UserStatusType.UNCONFIRMED, locked: !userResponse.enabled(),
+                    activated: isEmailVerified(attributes), locked: !userResponse.enabled(),
                     firstName: attributes['given_name'], lastName: attributes['family_name'],
                     email: attributes['email'], userName: attributes['email'],
                     userRoles: [],
@@ -467,8 +461,10 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
     }
 
     @Override
-    UserRecord getUserByEmail(String email) {
-        return getUserById(email)
+    UserRecord getUserByEmail(String email, GrailsParameterMap params) {
+        params.q = email
+        params.max = 1
+        return listUsers(params)?.list[0]
     }
 
     @Override
@@ -496,7 +492,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
             UserRecord user = new UserRecord(
                     id: userResponse.username(),
                     dateCreated: Date.from(response.users()[0].userCreateDate()), lastUpdated: Date.from(response.users()[0].userLastModifiedDate()),
-                    activated: response.users()[0].userStatus() != UserStatusType.UNCONFIRMED, locked: !response.users()[0].enabled(),
+                    activated: isEmailVerified(attributes), locked: !response.users()[0].enabled(),
                     firstName: attributes['given_name'], lastName: attributes['family_name'],
                     email: attributes['email'], userName: attributes['email'],
                     userProperties: userProperties
@@ -1068,7 +1064,7 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
         AdminUpdateUserAttributesRequest updateUserRequest =
                 AdminUpdateUserAttributesRequest.builder()
                         .userPoolId(poolId)
-                        .username(user.userName)
+                        .username(user.id)
                         .userAttributes(userAttributes)
                         .build() as AdminUpdateUserAttributesRequest
 
@@ -1094,5 +1090,21 @@ class CognitoUserService implements IUserService<UserRecord, UserPropertyRecord,
             resultStreamer.finalise()
         }
         resultStreamer.complete()
+    }
+
+    private static boolean isEmailVerified(Map<String, String> attributes) {
+        return Boolean.parseBoolean(attributes['email_verified'])
+    }
+
+    private boolean setEmailVerified(String username, boolean verified) {
+        def request = AdminUpdateUserAttributesRequest.builder()
+                .username(username)
+                .userPoolId(poolId)
+                .userAttributes(AttributeType.builder()
+                        .name('email_verified')
+                        .value(verified.toString())
+                        .build())
+                .build() as AdminUpdateUserAttributesRequest
+        return isSuccessful(cognitoIdp.adminUpdateUserAttributes(request))
     }
 }

@@ -29,7 +29,7 @@ class CognitoPasswordOperations implements IPasswordOperations {
         try {
             if (confirmationCode == null) {
                 def request = AdminSetUserPasswordRequest.builder()
-                        .username(user.email)
+                        .username(user.userId)
                         .userPoolId(poolId)
                         .password(newPassword)
                         .permanent(isPermanent)
@@ -39,7 +39,7 @@ class CognitoPasswordOperations implements IPasswordOperations {
                 return response.sdkHttpResponse().statusCode() == 200
             } else {
                 def request = ConfirmForgotPasswordRequest.builder()
-                        .username(user.email)
+                        .username(user.userId)
                         .password(newPassword)
                         .confirmationCode(confirmationCode)
                         .clientId(oidcClientProperties.getClientId())
@@ -56,7 +56,7 @@ class CognitoPasswordOperations implements IPasswordOperations {
     @Override
     void resetAndSendTemporaryPassword(IUser<?> user, String emailSubject, String emailTitle, String emailBody, String password) throws PasswordResetFailedException {
         def request = AdminResetUserPasswordRequest.builder()
-                .username(user.email)
+                .username(user.userId)
                 .userPoolId(poolId)
                 .build() as AdminResetUserPasswordRequest
 

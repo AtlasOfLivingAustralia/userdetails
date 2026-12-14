@@ -19,7 +19,6 @@ import au.org.ala.auth.UpdatePasswordCommand
 import au.org.ala.recaptcha.RecaptchaService
 import au.org.ala.users.IUser
 import au.org.ala.ws.security.JwtProperties
-import au.org.ala.ws.service.WebService
 import grails.converters.JSON
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
@@ -27,7 +26,6 @@ import io.swagger.v3.oas.annotations.media.ArraySchema
 import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.media.Schema
 import io.swagger.v3.oas.annotations.responses.ApiResponse
-import org.apache.http.HttpStatus
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
@@ -51,7 +49,6 @@ import static io.swagger.v3.oas.annotations.enums.ParameterIn.QUERY
  */
 class RegistrationController {
 
-    def simpleCaptchaService
     def emailService
     def passwordService
     def profileService
@@ -60,7 +57,6 @@ class RegistrationController {
     IUserService userService
     def locationService
     RecaptchaService recaptchaService
-    WebService webService
     def messageSource
     @Autowired
     JwtProperties jwtProperties
@@ -150,10 +146,9 @@ class RegistrationController {
                     log.error("Couldn't reset password", e)
                     render(view: 'accountError', model: [msg: "Failed to reset password"])
                 }
+            }.invalidToken {
+                redirect(action: 'duplicateSubmit', model: [msg: ""])
             }
-                    .invalidToken {
-                        redirect(action: 'duplicateSubmit', model: [msg: ""])
-                    }
         }
 
     }
@@ -210,6 +205,7 @@ class RegistrationController {
             def success = userService.disableUser(user)
 
             if (success) {
+                profileService.unsubscribeAlertNewsBlogs(user)
                 redirect(uri: '/logout', params: [url: grailsLinkGenerator.link(controller: 'registration', action: 'accountDisabled')])
             } else {
                 render(view: "accountError", model: [msg: "Failed to disable user profile - unknown error"])
@@ -220,23 +216,11 @@ class RegistrationController {
     }
 
     def update() {
-
-        def hasEmailChanged =  false
         def user = userService.currentUser
 
         log.debug("Updating account for " + user)
 
         if (user) {
-            if (params.email != user.email) {
-                // email address has changed
-                if (userService.isEmailInUse(params.email)) {
-                    def msg = message(code: "update.account.failure.msg", default: "Failed to update email - A user is already registered with the email address.")
-                    render([success: false, error: msg] as JSON)
-                    return
-                }
-                hasEmailChanged = true
-            }
-
             if (requirePasswordForUserUpdate) {
                 def isCorrectPassword = passwordService.checkUserPassword(user, params.confirmUserPassword)
                 if (!isCorrectPassword) {
@@ -250,16 +234,6 @@ class RegistrationController {
             def success = userService.updateUser(user.userId, params, request.locale)
 
             if (success) {
-                //when email is changed, cannot access my profile until user activate the account
-                if(hasEmailChanged) {
-                    def isCodeRequiredForChange = params.getBoolean("isCodeRequiredForChange") ?: false
-                    //if code is required for the change, account deactivation should happen after the code verification.
-                    if(!isCodeRequiredForChange) {
-                        redirect(action: 'deactivateAccountAndSendActivationEmail', params: params)
-                    }
-                    render([success: true] as JSON)
-                    return
-                }
                 redirect(controller: 'profile')
                 log.info("Account details updated for user: " + user.id + " username: " + user.userName)
             } else {
@@ -268,6 +242,55 @@ class RegistrationController {
         } else {
             render(view: "accountError", model: [msg: "The current user details could not be found"])
         }
+    }
+
+    def updateEmail() {
+        def user = userService.currentUser
+
+        log.debug("Updating email for " + user)
+
+        if (!user) {
+            render([success: false, error: "The current user details could not be found"] as JSON)
+            return
+        }
+
+        if (!params.email || params.email == user.email) {
+            render([success: true] as JSON)
+            return
+        }
+
+        if (userService.isEmailInUse(params.email)) {
+            def msg = message(code: "update.account.failure.msg", default: "Failed to update email - A user is already registered with the email address.")
+            render([success: false, error: msg] as JSON)
+            return
+        }
+
+        if (requirePasswordForUserUpdate && !passwordService.checkUserPassword(user, params.confirmUserPassword)) {
+            def msg = 'Incorrect password. Could not update email. Please try again.'
+            render([success: false, error: msg] as JSON)
+            return
+        }
+
+        if (!userService.updateEmail(user.userId, params.email)) {
+            render([success: false, error: "Failed to update email - unknown error"] as JSON)
+            return
+        }
+
+        boolean isCodeRequiredForChange = grailsApplication.config.getProperty(
+                'userdetails.users.isCodeRequiredForNewEmail', Boolean, false)
+        // Cognito verifies the new address with a code. GORM deactivates the account and sends an activation email.
+        if (!isCodeRequiredForChange) {
+            def success = userService.disableUser(user)
+            if (success) {
+                profileService.unsubscribeAlertNewsBlogs(user)
+                userService.sendAccountActivation(user)
+                render([success: true] as JSON)
+            } else {
+                render([success: false, error: "Failed to disable user profile - unknown error"] as JSON)
+            }
+            return
+        }
+        render([success: true] as JSON)
     }
 
     def register() {
@@ -288,7 +311,7 @@ class RegistrationController {
             if (!paramsEmail || isEmailInUse) {
                 def user = null
                 if (isEmailInUse) {
-                    user = userService.getUserByEmail(paramsEmail)
+                    user = userService.getUserByEmail(paramsEmail, params)
                 }
                 def inactiveUser = user?.activated ?: false
                 def lockedUser = user?.locked ?: false
@@ -310,10 +333,10 @@ class RegistrationController {
                     def user = userService.registerUser(params)
 
                     if (user) {
-                        //store the password
                         try {
-                            passwordService.resetPassword(user, params.password, true, null)
                             //store the password
+                            passwordService.resetPassword(user, params.password, true, null)
+                            userService.deactivateAccount(user, params)
                             userService.sendAccountActivation(user)
                             redirect(action: 'accountCreated', id: user.id)
                         } catch (e) {
@@ -388,6 +411,7 @@ class RegistrationController {
         Map locations = locationService.getStatesAndCountries()
         respond locations.countries
     }
+
     @Operation(
             method = "GET",
             tags = "registration",
@@ -491,6 +515,13 @@ class RegistrationController {
         try  {
             def success = userService.verifyUserAttribute(attribute, code)
             if (success) {
+                if (attribute == 'email') {
+                    def user = userService.currentUser
+                    if (user) {
+                        profileService.unsubscribeAlertNewsBlogs(user)
+                        profileService.createAlertForNewsBlogs(user)
+                    }
+                }
                 render([success: true] as JSON)
             }
             else {
@@ -501,23 +532,5 @@ class RegistrationController {
             render result as JSON
         }
 
-    }
-
-    def deactivateAccountAndSendActivationEmail() {
-        def user = userService.getUserById(params.email)
-
-        log.debug("Disabling account for " + user)
-        if (user) {
-            def success = userService.disableUser(user)
-
-            if (success) {
-                userService.sendAccountActivation(user)
-                render([success: true] as JSON)
-            } else {
-                render([success: false, error: "Failed to disable user profile - unknown error"] as JSON)
-            }
-        } else {
-            render([success: false, error: "The current user details could not be found"] as JSON)
-        }
     }
 }
