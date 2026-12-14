@@ -120,8 +120,10 @@
                     </g:if></p>
                 </g:if>
 
-                <g:render template="passwordPolicy"
+                <g:if test="${!edit}">
+                    <g:render template="passwordPolicy"
                           model="[passwordPolicy: passwordPolicy]"/>
+                </g:if>
 
                 <h2><g:message code="create.account.policy.title" /></h2>
                 <p>
@@ -134,32 +136,34 @@
                     <g:message code="create.account.tos.description"
                                args="[grailsApplication.config.getProperty('skin.orgNameShort'), grailsApplication.config.getProperty('termsOfUse')]" />
                 </p>
-                <g:if test="${edit && visibleMFA}">
-                    <h2><g:message code="user.enableMFA.title" /></h2>
-                    <g:if test="${props?.enableMFA == 'true'}">
-                        <p><g:message code="user.enabledMFA.description" />
-                    </g:if>
-                    <g:else>
-                        <input name="setupMFA" class="btn btn-outline-dark" id="setupMFA" value="${message(code: 'user.setupMFA')}">
-                    </g:else>
+            </div>
+            <g:if test="${edit}">
+                <div class="alert alert-well">
+                    <g:if test="${visibleMFA}">
+                        <h2><g:message code="user.enableMFA.title" /></h2>
+                        <g:if test="${props?.enableMFA == 'true'}">
+                            <p><g:message code="user.enabledMFA.description" />
+                        </g:if>
+                        <g:else>
+                            <input name="setupMFA" class="btn btn-outline-dark" id="setupMFA" value="${message(code: 'user.setupMFA')}">
+                        </g:else>
 
-                    <div id="mfa" hidden="hidden">
-                        <p id="instruction">
-                            <g:message code="user.mfa.instruction" />
-                            <br/>
-                            <g:message code="user.mfa.secret" /><label id="secret"></label>
-                        </p>
-                        <div id="qrcode"></div>
-                        <label for="code" id="codeLabel"><g:message code="user.mfa.code" /></label>
-                        <p id="message" hidden></p>
-                        <input id="code" name="code" type="text" class="form-control" data-validation-engine="validate[required]"/>
-                        <div id="buttonsDiv">
-                            <button class="btn btn-primary" id="verifyMFA"><g:message code="user.mfa.verify" /></button>
-                            <button id="hide" class="btn btn-danger">Hide</button>
+                        <div id="mfa" hidden="hidden">
+                            <p id="instruction">
+                                <g:message code="user.mfa.instruction" />
+                                <br/>
+                                <g:message code="user.mfa.secret" /><label id="secret"></label>
+                            </p>
+                            <div id="qrcode"></div>
+                            <label for="code" id="codeLabel"><g:message code="user.mfa.code" /></label>
+                            <p id="message" hidden></p>
+                            <input id="code" name="code" type="text" class="form-control" data-validation-engine="validate[required]"/>
+                            <div id="buttonsDiv">
+                                <button class="btn btn-primary" id="verifyMFA"><g:message code="user.mfa.verify" /></button>
+                                <button id="hide" class="btn btn-danger">Hide</button>
+                            </div>
                         </div>
-                    </div>
-                </g:if>
-                <g:if test="${edit}">
+                    </g:if>
                     <h2><g:message code="update.email" /></h2>
                     <p>
                         <g:message code="update.email.desc" />
@@ -167,7 +171,7 @@
                     <div id="newEmailDiv">
                         <p id="newEmailMessage" hidden></p>
                         <input id="newEmail" name="newEmail" type="text" class="form-control w-100" style="max-width: 300px;" data-validation-engine="validate[required]"/>
-                        <g:if test="${!grailsApplication.config.getProperty('userdetails.users.reactivation-allowed', boolean, true)}">
+                        <g:if test="${grailsApplication.config.getProperty('userdetails.users.isCodeRequiredForNewEmail', boolean, false)}">
                             <button class="btn btn-outline-dark" id="updateEmail">Request Code</button>
                             <div id="emailCodeDiv" hidden="hidden">
                                 <input id="emailCode" name="emailCode" type="text" class="form-control" data-validation-engine="validate[required]"/>
@@ -178,8 +182,8 @@
                             <button class="btn btn-primary" id="updateEmail">Update Email</button>
                         </g:else>
                     </div>
-                </g:if>
-            </div>
+                </div>
+            </g:if>
         </div>
         <div class="col-md-4 order-md-1">
             <div>
@@ -509,8 +513,8 @@
                  const isCodeRequiredForChange = clickedButton === "Request Code" ?? false;
 
                  $.ajax({
-                 url: "${createLink(action:'update', controller: 'registration')}",
-                 data: { email: newEmail, isCodeRequiredForChange: isCodeRequiredForChange },
+                 url: "${createLink(action:'updateEmail', controller: 'registration')}",
+                 data: { email: newEmail },
                  type: "POST",
                  success: function(result){
                      if(result.success) {

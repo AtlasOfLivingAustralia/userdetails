@@ -29,6 +29,7 @@ class UserController {
     static allowedMethods = [save: "POST", update: "POST", delete: "POST"]
 
     def passwordService
+    def profileService
 
     @Autowired
     @Qualifier('userService')
@@ -73,6 +74,7 @@ class UserController {
         flash.message = message(code: 'default.created.message', args: [message(code: 'user.label', default: 'User'), user.id])
         if(!isBiosecurityAdmin) {
             passwordService.resetPassword(user, passwordService.generatePassword(user), true, null)
+            userService.deactivateAccount(user, params)
             userService.sendAccountActivation(user)
 
             redirect(action: "show", id: user.id)
@@ -118,11 +120,24 @@ class UserController {
             return
         }
 
+        boolean wasLocked = userInstance.locked
+        boolean wasActivated = userInstance.activated
+        boolean emailChanged = params.email && params.email != userInstance.email
         def success = userService.adminUpdateUser(id, params, request.locale)
 
         if (!success) {
             render(view: "edit", model: [ userInstance: userInstance, visibleMFA: isMFAVisible(userInstance) ])
             return
+        }
+
+        boolean isBeingLocked = !wasLocked && params.getBoolean('locked')
+        boolean isBeingDeactivated = wasActivated && !params.getBoolean('activated')
+        if (isBeingLocked || isBeingDeactivated || emailChanged) {
+            profileService.unsubscribeAlertNewsBlogs(userInstance)
+        }
+        if (emailChanged) {
+            def updatedUser = userService.getUserById(id)
+            profileService.createAlertForNewsBlogs(updatedUser)
         }
 
         flash.message = message(code: 'default.updated.message', args: [message(code: 'user.label', default: 'User'), userInstance.id])
@@ -142,6 +157,7 @@ class UserController {
         try {
             log.info("${request.userPrincipal?.name} is attempting to delete user ${userInstance.userName}")
             userService.deleteUser(userInstance)
+            profileService.unsubscribeAlertNewsBlogs(userInstance)
             flash.message = message(code: 'default.deleted.message', args: [message(code: 'user.label', default: 'User'), id])
             redirect(action: "list")
         } catch (DataIntegrityViolationException e) {

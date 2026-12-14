@@ -78,6 +78,9 @@ dependencies {
     // Groovy backwards compat
     runtimeOnly 'org.apache.groovy:groovy-dateutil'
 
+    // Required by the OpenAPI plugin's Swagger serializer on Java 11+.
+    runtimeOnly 'javax.xml.bind:jaxb-api:2.3.1'
+
     // Grails plugin dependencies
 
     api "org.grails.plugins:ala-bootstrap5:2.1.0"
